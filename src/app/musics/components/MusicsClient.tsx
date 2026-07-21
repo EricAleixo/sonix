@@ -59,13 +59,14 @@ interface TrackRowProps {
   onHover: (id: number | null) => void
   onLike: (id: number) => void
   onMenuToggle: (id: number | null) => void
+  onDelete: (track: Track) => void
 }
 
-const MENU_OPTIONS = ['Adicionar à fila', 'Ir para álbum', 'Ir para artista', 'Compartilhar'] as const
+const MENU_OPTIONS = ['Adicionar à fila', 'Ir para álbum', 'Ir para artista', 'Excluir'] as const
 
 const TrackRow = memo(({
   track, index, isPlaying, isHovered, activeMenu, isNew,
-  onPlay, onTogglePlay, onHover, onLike, onMenuToggle,
+  onPlay, onTogglePlay, onHover, onLike, onMenuToggle, onDelete,
 }: TrackRowProps) => {
   const subtitle = trackSubtitle(track)
 
@@ -74,6 +75,7 @@ const TrackRow = memo(({
       layout
       initial={isNew ? { opacity: 0, y: -12, scale: 0.98 } : false}
       animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, x: 24, scale: 0.98, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }}
       transition={isNew ? { duration: 0.32, ease: [0.25, 1, 0.35, 1] } : undefined}
       onMouseEnter={() => onHover(track.id)}
       onMouseLeave={() => { onHover(null); onMenuToggle(null) }}
@@ -87,11 +89,11 @@ const TrackRow = memo(({
       {/* Índice / Play */}
       <div className="flex items-center justify-center w-8 h-8">
         {isPlaying && !isHovered ? (
-          <span className="flex gap-[2px] items-end h-4">
+          <span className="flex gap-0.5 items-end h-4">
             {[1, 2, 3].map(i => (
               <span
                 key={i}
-                className="w-[3px] bg-[#ff6b00] rounded-sm animate-pulse"
+                className="w-0.75 bg-[#ff6b00] rounded-sm animate-pulse"
                 style={{ height: `${[60, 100, 70][i - 1]}%`, animationDelay: `${i * 0.15}s` }}
               />
             ))}
@@ -115,7 +117,7 @@ const TrackRow = memo(({
 
       {/* Título */}
       <div className="flex items-center gap-3 min-w-0">
-        <div className="w-9 h-9 rounded-md bg-[#1e1e1e] border border-[#2a2a2a] flex items-center justify-center flex-shrink-0 overflow-hidden">
+        <div className="w-9 h-9 rounded-md bg-[#1e1e1e] border border-[#2a2a2a] flex items-center justify-center shrink-0 overflow-hidden">
           {track.thumb ? (
             <img
               src={track.thumb}
@@ -162,7 +164,7 @@ const TrackRow = memo(({
           <p className="text-[11px] text-[#444]">{track.year}</p>
         )}
       </div>
-      
+
 
       {/* Like */}
       <button
@@ -194,15 +196,27 @@ const TrackRow = memo(({
             </button>
             {activeMenu === track.id && (
               <div className="absolute right-0 bottom-full mb-1 bg-[#1e1e1e] border border-[#2a2a2a] rounded-lg py-1 w-44 shadow-xl z-10 text-sm">
-                {MENU_OPTIONS.map(opt => (
-                  <button
-                    key={opt}
-                    onClick={() => onMenuToggle(null)}
-                    className="w-full text-left px-4 py-2 text-[#888] hover:text-[#e8e8e8] hover:bg-[#2a2a2a] transition-colors"
-                  >
-                    {opt}
-                  </button>
-                ))}
+                {MENU_OPTIONS.map(opt => {
+                  const isDelete = opt === 'Excluir'
+                  return (
+                    <button
+                      key={opt}
+                      onClick={e => {
+                        e.stopPropagation()
+                        onMenuToggle(null)
+                        if (isDelete) onDelete(track)
+                      }}
+                      className={[
+                        'w-full text-left px-4 py-2 transition-colors',
+                        isDelete
+                          ? 'text-[#ff4d4d] hover:bg-[#2a1414] hover:text-[#ff6b6b]'
+                          : 'text-[#888] hover:text-[#e8e8e8] hover:bg-[#2a2a2a]',
+                      ].join(' ')}
+                    >
+                      {opt}
+                    </button>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -261,6 +275,26 @@ export default function MusicsClient({ initialTracks }: { initialTracks: Track[]
     },
   })
 
+  // Mutação de exclusão — remove otimisticamente da lista; o backend apaga
+  // o registro E o arquivo .mp3 (+ .lrc) do disco.
+  const deleteMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await fetch(`/api/track/${id}`, { method: 'DELETE' })
+      if (!res.ok) throw new Error('Falha ao excluir faixa')
+    },
+    onMutate: async (id: number) => {
+      await queryClient.cancelQueries({ queryKey: ['tracks'] })
+      const previous = queryClient.getQueryData<Track[]>(['tracks'])
+      queryClient.setQueryData<Track[]>(['tracks'], old =>
+        old?.filter(t => t.id !== id) ?? []
+      )
+      return { previous }
+    },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(['tracks'], ctx.previous)
+    },
+  })
+
   const [hovered, setHovered] = useState<number | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>('title')
   const [sortDir, setSortDir] = useState<SortDir>('asc')
@@ -281,6 +315,19 @@ export default function MusicsClient({ initialTracks }: { initialTracks: Track[]
     const track = tracks.find(t => t.id === id)
     if (track) likeMutation.mutate({ id, liked: !track.liked })
   }, [tracks, likeMutation])
+
+  const handleDelete = useCallback((track: Track) => {
+    const confirmed = window.confirm(
+      `Excluir "${track.title}"? O arquivo da música será apagado do disco e essa ação não pode ser desfeita.`
+    )
+    if (!confirmed) return
+
+    // Se a faixa excluída é a que está tocando, pausa antes de remover
+    // (o PlayerContext não expõe um "stop" dedicado, só play/pause).
+    if (current?.id === track.id && isPlaying) togglePlay()
+
+    deleteMutation.mutate(track.id)
+  }, [deleteMutation, current, isPlaying, togglePlay])
 
   const handlePlay = useCallback((track: Track) => play(track, tracks), [play, tracks])
   const handleMenuToggle = useCallback((id: number | null) => setActiveMenu(id), [])
@@ -315,11 +362,11 @@ export default function MusicsClient({ initialTracks }: { initialTracks: Track[]
     <div className="flex flex-col h-full bg-[#0a0a0a] text-[#e8e8e8] font-sans overflow-hidden">
 
       {/* ── Hero ── */}
-      <div className="px-8 pt-10 pb-6 border-b border-[#1e1e1e] flex-shrink-0">
+      <div className="px-8 pt-10 pb-6 border-b border-[#1e1e1e] shrink-0">
         <div className="flex items-end gap-6">
-          <div className="w-28 h-28 rounded-xl bg-[#181818] border border-[#2a2a2a] flex items-center justify-center flex-shrink-0 relative overflow-hidden">
+          <div className="w-28 h-28 rounded-xl bg-[#181818] border border-[#2a2a2a] flex items-center justify-center shrink-0 relative overflow-hidden">
             <span className="text-4xl font-black text-[#ff6b00] opacity-70 select-none">✕</span>
-            <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-[#cc4f00] to-[#ff6b00]" />
+            <div className="absolute bottom-0 left-0 right-0 h-1 bg-linear-to-r from-[#cc4f00] to-[#ff6b00]" />
           </div>
 
           <div className="flex-1 min-w-0">
@@ -330,7 +377,7 @@ export default function MusicsClient({ initialTracks }: { initialTracks: Track[]
             </p>
           </div>
 
-          <div className="flex items-center gap-3 flex-shrink-0 pb-1">
+          <div className="flex items-center gap-3 shrink-0 pb-1">
             <button
               onClick={() => visible[0] && handlePlay(visible[0])}
               className="flex items-center gap-2 bg-[#ff6b00] hover:bg-[#e05c00] text-white font-semibold text-sm px-5 py-2.5 rounded-full transition-colors duration-150 shadow-[0_0_20px_rgba(255,107,0,0.25)]"
@@ -350,9 +397,9 @@ export default function MusicsClient({ initialTracks }: { initialTracks: Track[]
       </div>
 
       {/* ── Toolbar ── */}
-      <div className="px-8 py-4 flex items-center justify-between gap-4 border-b border-[#1a1a1a] flex-shrink-0">
+      <div className="px-8 py-4 flex items-center justify-between gap-4 border-b border-[#1a1a1a] shrink-0">
         <div className="flex items-center gap-2 bg-[#181818] border border-[#2a2a2a] rounded-lg px-3 py-2 w-64 focus-within:border-[#ff6b00] transition-colors duration-150">
-          <Search size={14} className="text-[#555] flex-shrink-0" />
+          <Search size={14} className="text-[#555] shrink-0" />
           <input
             type="text"
             placeholder="Buscar na pasta..."
@@ -365,7 +412,7 @@ export default function MusicsClient({ initialTracks }: { initialTracks: Track[]
       </div>
 
       {/* ── Tabela ── */}
-      <div className="flex-1 overflow-y-auto px-8 py-4">
+      <div className="flex-1 px-8 py-4">
 
         {/* Cabeçalho */}
         <div className="grid grid-cols-[2rem_1fr_1fr_1fr_2rem_3rem] gap-x-4 items-center px-3 pb-3 border-b border-[#1e1e1e] mb-1">
@@ -412,6 +459,7 @@ export default function MusicsClient({ initialTracks }: { initialTracks: Track[]
                   onHover={setHovered}
                   onLike={toggleLike}
                   onMenuToggle={handleMenuToggle}
+                  onDelete={handleDelete}
                 />
               ))}
             </AnimatePresence>

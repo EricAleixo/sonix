@@ -47,7 +47,19 @@ export class TrackRepository {
       .set({ liked: !track.liked })
       .where(eq(tracks.id, id))
       .returning();
-    return updated;
+    return updated ?? null;
+  }
+
+  // Define o valor de "liked" explicitamente, em vez de inverter o atual.
+  // Útil quando o client já sabe o estado alvo (ex: atualização otimista)
+  // e queremos que o servidor apenas confirme, sem depender de round-trip.
+  async setLiked(id: number, liked: boolean): Promise<Track | null> {
+    const [updated] = await db
+      .update(tracks)
+      .set({ liked })
+      .where(eq(tracks.id, id))
+      .returning();
+    return updated ?? null;
   }
 
   // ── INCREMENT PLAYS ───────────────────────────────────────────────────────

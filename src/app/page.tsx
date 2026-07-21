@@ -1,4 +1,4 @@
-import HomeClient from './components/HomeClient'
+import HomeClient from '../components/HomeClient'
 import { trackService } from '@/src/services/TrackService'
 import { Track } from '@/src/types/Track'
 

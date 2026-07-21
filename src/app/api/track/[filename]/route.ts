@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import path from 'path'
 import fs from 'fs'
-import { trackRepository } from '@/src/repositorys/TrackRepository'
+import { trackService } from '@/src/services/TrackService'
 
 const MUSICS_DIR = path.join(process.cwd(), 'src/assets/musics')
 
@@ -60,21 +60,61 @@ export async function GET(
 
 export async function PATCH(
     req: NextRequest,
-    { params }: { params: { id: string } },
+    { params }: { params: Promise<{ filename: string }> },
 ) {
-    const id = Number(params.id)
+    const paramsResolved = await params
+    const id = Number(paramsResolved.filename)
+
+    if (isNaN(id)) {
+        return NextResponse.json({ error: 'ID inválido' }, { status: 400 })
+    }
+
+    // Corpo é opcional — se vier { liked }, respeitamos o valor explícito do client;
+    // se não vier nada (ou vier inválido), caímos no toggle "cego" de antes.
+    const body = await req.json().catch(() => null)
+    const liked = typeof body?.liked === 'boolean' ? body.liked : undefined
+
+    try {
+        const updated = liked !== undefined
+            ? await trackService.setLiked(id, liked)
+            : await trackService.toggleLike(id)
+
+        if (!updated) {
+            return NextResponse.json({ error: 'Track não encontrada' }, { status: 404 })
+        }
+
+        // trackService já mapeia a linha do banco pro shape de Track do front
+        // (thumbnail → thumb, defaults, filePath, etc.), então repassamos direto.
+        return NextResponse.json(updated)
+    } catch (err) {
+        console.error(err)
+        return NextResponse.json({ error: 'Erro ao atualizar' }, { status: 500 })
+    }
+}
+
+export async function DELETE(
+    req: NextRequest,
+    { params }: { params: Promise<{ filename: string }> },
+) {
+    const paramsResolved = await params
+    const id = Number(paramsResolved.filename)
+
     if (isNaN(id)) {
         return NextResponse.json({ error: 'ID inválido' }, { status: 400 })
     }
 
     try {
-        const updated = await trackRepository.toggleLike(id)
-        if (!updated) {
+        // deleteTrack já cuida de apagar o .mp3 (e .lrc, se existir) do disco
+        // antes de remover o registro do banco.
+        const deleted = await trackService.deleteTrack(id)
+
+        if (!deleted) {
             return NextResponse.json({ error: 'Track não encontrada' }, { status: 404 })
         }
-        return NextResponse.json(updated)
+
+        return NextResponse.json({ success: true })
     } catch (err) {
         console.error(err)
-        return NextResponse.json({ error: 'Erro ao atualizar' }, { status: 500 })
+        return NextResponse.json({ error: 'Erro ao excluir' }, { status: 500 })
     }
 }
