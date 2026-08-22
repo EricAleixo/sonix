@@ -10,63 +10,20 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Playlist } from '@/src/types/Playlist'
 import { Track } from '@/src/types/Track'
 import { usePlayer } from '@/src/components/PlayerContext'
+import AddPlaylistModal from './AddPlaylistModal'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type SortKey = 'recent' | 'name'
 
-// ─── Query key compartilhada (mesmo princípio do TRACKS_QUERY_KEY) ────────────
-
 export const PLAYLISTS_QUERY_KEY = ['playlists'] as const
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function fmtDuration(totalSeconds: number) {
-    const totalMin = Math.round(totalSeconds / 60)
-    if (totalMin < 60) return `${totalMin} min`
-    const h = Math.floor(totalMin / 60)
-    const m = totalMin % 60
-    return m === 0 ? `${h} h` : `${h} h ${m} min`
-}
-
-function initials(name: string) {
-    return name.split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase()
-}
-
-// ─── PlaylistCover ────────────────────────────────────────────────────────────
-// Colagem 2x2 quando há thumbnails de faixas; senão, ícone com iniciais.
-
-const PlaylistCover = memo(({ playlist }: { playlist: Playlist }) => {
-    const covers = playlist.covers?.filter(Boolean).slice(0, 4) ?? []
-
-    if (covers.length === 0) {
-        return (
-            <div className="w-full h-full flex items-center justify-center bg-[#181818]">
-                <ListMusic size={28} className="text-[#ff6b00] opacity-70" />
-            </div>
-        )
-    }
-
-    if (covers.length < 4) {
-        return (
-            <img
-                src={covers[0]}
-                alt={playlist.name}
-                className="w-full h-full object-cover"
-                loading="lazy"
-                decoding="async"
-            />
-        )
-    }
-
-    return (
-        <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
-            {covers.map((src, i) => (
-                <img key={i} src={src} alt="" className="w-full h-full object-cover" loading="lazy" decoding="async" />
-            ))}
-        </div>
-    )
-})
+const PlaylistCover = memo(({ playlist }: { playlist: Playlist }) => (
+    <div className="w-full h-full flex items-center justify-center bg-[#181818]">
+        <ListMusic size={28} className="text-[#ff6b00] opacity-70" />
+    </div>
+))
 PlaylistCover.displayName = 'PlaylistCover'
 
 // ─── PlaylistCard ─────────────────────────────────────────────────────────────
@@ -120,10 +77,6 @@ const PlaylistCard = memo(({
             <div className="flex items-start justify-between gap-1 min-w-0">
                 <div className="min-w-0">
                     <p className="text-sm font-semibold text-[#e8e8e8] truncate">{playlist.name}</p>
-                    <p className="text-xs text-[#555] truncate">
-                        {playlist.trackCount} {playlist.trackCount === 1 ? 'faixa' : 'faixas'}
-                        {playlist.trackCount > 0 && <> &nbsp;·&nbsp; {fmtDuration(playlist.totalDuration)}</>}
-                    </p>
                 </div>
 
                 <div className="relative shrink-0">
@@ -215,8 +168,6 @@ export default function PlaylistsClient({ initialPlaylists }: { initialPlaylists
     const [search, setSearch] = useState('')
     const [sortKey, setSortKey] = useState<SortKey>('recent')
 
-    // ── Criar ────────────────────────────────────────────────────────────────
-
     const createMutation = useMutation({
         mutationFn: async (name: string) => {
             const res = await fetch('/api/playlist', {
@@ -236,9 +187,7 @@ export default function PlaylistsClient({ initialPlaylists }: { initialPlaylists
                 name,
                 description: null,
                 covers: null,
-                trackCount: 0,
-                totalDuration: 0,
-                createdAt: new Date().toISOString(),
+                createdAt: new Date()
             }
             queryClient.setQueryData<Playlist[]>(PLAYLISTS_QUERY_KEY, old => [optimistic, ...(old ?? [])])
             return { previous, tempId }
@@ -252,12 +201,6 @@ export default function PlaylistsClient({ initialPlaylists }: { initialPlaylists
             )
         },
     })
-
-    const handleCreate = useCallback(() => {
-        const name = window.prompt('Nome da nova playlist:')
-        if (!name || !name.trim()) return
-        createMutation.mutate(name.trim())
-    }, [createMutation])
 
     // ── Renomear ─────────────────────────────────────────────────────────────
 
@@ -283,6 +226,15 @@ export default function PlaylistsClient({ initialPlaylists }: { initialPlaylists
             if (ctx?.previous) queryClient.setQueryData(PLAYLISTS_QUERY_KEY, ctx.previous)
         },
     })
+
+    const [isModalOpen, setIsModalOpen] = useState(false)
+
+    const handleCreate = useCallback(() => setIsModalOpen(true), [])
+
+    const handleConfirmCreate = useCallback(async (name: string) => {
+        await createMutation.mutateAsync(name)
+        setIsModalOpen(false)
+    }, [createMutation])
 
     const handleRename = useCallback((playlist: Playlist) => {
         const name = window.prompt('Novo nome da playlist:', playlist.name)
@@ -321,7 +273,6 @@ export default function PlaylistsClient({ initialPlaylists }: { initialPlaylists
     }, [router])
 
     const handlePlay = useCallback(async (playlist: Playlist) => {
-        if (playlist.trackCount === 0) return
         try {
             const res = await fetch(`/api/playlist/${playlist.id}/tracks`)
             if (!res.ok) throw new Error('Falha ao buscar faixas da playlist')
@@ -344,10 +295,7 @@ export default function PlaylistsClient({ initialPlaylists }: { initialPlaylists
             })
     }, [playlists, search, sortKey])
 
-    const totalTracks = useMemo(
-        () => playlists.reduce((acc, p) => acc + p.trackCount, 0),
-        [playlists]
-    )
+    const totalTracks = 10
 
     return (
         <div className="flex flex-col h-full bg-[#0a0a0a] text-[#e8e8e8] font-sans overflow-hidden">
@@ -437,6 +385,12 @@ export default function PlaylistsClient({ initialPlaylists }: { initialPlaylists
                     </motion.div>
                 )}
             </div>
+            <AddPlaylistModal
+                isOpen={isModalOpen}
+                onClose={() => setIsModalOpen(false)}
+                onCreate={handleConfirmCreate}
+                isCreating={createMutation.isPending}
+            />
         </div>
     )
 }

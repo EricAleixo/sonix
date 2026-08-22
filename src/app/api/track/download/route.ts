@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { trackRepository } from '@/src/repositorys/TrackRepository'
+import { mapTrackRow } from '@/src/services/TrackService'
 
 const FASTAPI = 'http://localhost:8000'
 
@@ -38,10 +39,9 @@ export async function POST(req: Request) {
       (r) => r.success,
     )
 
-    // ── 2. Salva cada faixa no banco + busca letra em paralelo ───────────────
+
     const results = await Promise.all(
       successful.map(async (result) => {
-        // 2a. Persiste a faixa
         const saved = await trackRepository.create({
           title: result.metadata.title,
           artist: result.metadata.artist,
@@ -54,7 +54,6 @@ export async function POST(req: Request) {
           plays: 0,
         })
 
-        // 2b. Busca a letra no FastAPI (fire-and-forget com await para salvar o path)
         try {
           const lyricsRes = await fetch(`${FASTAPI}/lyrics`, {
             method: 'POST',
@@ -62,7 +61,7 @@ export async function POST(req: Request) {
             body: JSON.stringify({
               title: result.metadata.title,
               artist: result.metadata.artist,
-              filename: result.filename,   // ex: "João Gomes - Ame o Amor.mp3"
+              filename: result.filename,
             }),
           })
 
@@ -70,15 +69,17 @@ export async function POST(req: Request) {
             const lyricsData = await lyricsRes.json()
             if (lyricsData.found && lyricsData.lrc_path) {
               await trackRepository.updateLrcPath(saved.id, lyricsData.lrc_path)
-              saved.lrcPath = lyricsData.lrc_path   // reflete no retorno
+              saved.lrcPath = lyricsData.lrc_path
             }
           }
         } catch (lyricsErr) {
-          // Letra é opcional — não quebra o fluxo se falhar
           console.warn('[lyrics] Falha ao buscar letra para:', result.metadata.title, lyricsErr)
         }
 
-        return saved
+        // saved é a linha crua do banco (ex: thumbnail em vez de thumb) —
+        // precisa passar pelo mesmo mapper que /api/track usa, senão o
+        // front recebe um shape diferente do resto do app.
+        return mapTrackRow(saved)
       }),
     )
 

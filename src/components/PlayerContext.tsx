@@ -14,7 +14,7 @@ import {
 import { Howl } from 'howler'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Track } from '@/src/types/Track'
-import { TRACKS_QUERY_KEY } from '../app/musics/components/MusicsClient'
+import { TRACKS_QUERY_KEY } from '../lib/queryKeys'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 

@@ -10,8 +10,8 @@ import SyncModal from './SyncModal'
 // ─── Rotas ────────────────────────────────────────────────────────────────────
 
 const TABS = [
-  { label: 'Início',    href: '/' },
-  { label: 'Músicas',   href: '/musics' },
+  { label: 'Início', href: '/' },
+  { label: 'Músicas', href: '/musics' },
   { label: 'Favoritos', href: '/favoritos' },
   { label: 'Playlists', href: '/playlists' },
 ] as const
@@ -34,7 +34,7 @@ function NowPlayingPill() {
         animate={isPlaying && current ? 'expanded' : 'collapsed'}
         variants={{
           collapsed: { width: 36, borderRadius: '50%' },
-          expanded:  { width: 220, borderRadius: '12px' },
+          expanded: { width: 220, borderRadius: '12px' },
         }}
         transition={{ type: 'spring', stiffness: 300, damping: 30 }}
         className="h-12 bg-[#181818] border border-[#2a2a2a] overflow-hidden flex items-center"
@@ -104,11 +104,11 @@ function NowPlayingPill() {
 
 export default function AppHeader() {
   const { setIsAddMusicModalOpen } = usePlayer()
-  const router   = useRouter()
+  const router = useRouter()
   const pathname = usePathname()
   const [, startTransition] = useTransition()
-  const [search,     setSearch]     = useState('')
-  const [syncOpen,   setSyncOpen]   = useState(false)   // ← novo
+  const [search, setSearch] = useState('')
+  const [syncOpen, setSyncOpen] = useState(false)
 
   const navigate = (href: string) => startTransition(() => router.push(href))
 
@@ -142,9 +142,8 @@ export default function AppHeader() {
               <button
                 key={href}
                 onClick={() => navigate(href)}
-                className={`px-4 py-1.5 rounded-full text-sm font-semibold transition-colors duration-100 ${
-                  isActive ? 'bg-white text-black' : 'text-[#666] hover:text-[#e8e8e8]'
-                }`}
+                className={`px-4 py-1.5 rounded-full text-sm font-semibold transition-colors duration-100 ${isActive ? 'bg-white text-black' : 'text-[#666] hover:text-[#e8e8e8]'
+                  }`}
               >
                 {label}
               </button>

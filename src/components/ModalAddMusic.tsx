@@ -1,14 +1,16 @@
 'use client'
-import { useState, useCallback, memo } from 'react'
-import { Plus, X, Search, Loader2, Music2, Check, Link2, CheckCircle2, AlertCircle } from 'lucide-react'
+import { useState, useCallback, useRef, memo } from 'react'
+import { Plus, X, Search, Loader2, Music2, Check, Link2, CheckCircle2, AlertCircle, Download } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useQueryClient } from '@tanstack/react-query'
 import { usePlayer } from './PlayerContext'
 import { Track } from '@/src/types/Track'
-import { TRACKS_QUERY_KEY } from '../app/musics/components/MusicsClient'
+import { TRACKS_QUERY_KEY } from '../lib/queryKeys'
+
 
 type Tab = 'search' | 'url'
 type ToastType = 'success' | 'error'
+type JobStatus = 'loading' | 'success' | 'error'
 
 interface SearchResult {
   url: string
@@ -24,11 +26,39 @@ interface Toast {
   message: string
 }
 
+// Card individual de progresso de download — um por faixa/URL enviada.
+interface DownloadJob {
+  id: number
+  url: string
+  title: string
+  artist?: string
+  thumb?: string | null
+  status: JobStatus
+}
+// O que o AddMusicModal precisa saber sobre cada item ANTES de enviar pro
+// backend, pra já poder desenhar o card com thumb/título reais (quando vier
+// da busca) em vez de só a URL crua (quando vier da aba de link).
+interface SubmitItem {
+  url: string
+  title?: string
+  artist?: string
+  thumb?: string
+}
+
 function fmt(secs: number) {
   if (!secs) return ''
   const m = Math.floor(secs / 60)
   const s = secs % 60
   return `${m}:${String(s).padStart(2, '0')}`
+}
+
+function shortenUrl(url: string) {
+  try {
+    const u = new URL(url)
+    return u.pathname.length > 1 ? `${u.hostname}${u.pathname}`.slice(0, 40) : u.hostname
+  } catch {
+    return url.slice(0, 40)
+  }
 }
 
 // ── Toast ─────────────────────────────────────────────────────────────────────
@@ -72,6 +102,58 @@ function ToastItem({ toast, onRemove }: { toast: Toast; onRemove: (id: number) =
   )
 }
 
+// ── DownloadJobCard ───────────────────────────────────────────────────────────
+// Card de progresso por faixa, empilhado no canto superior direito. Fica
+// visível independente do modal estar aberto ou fechado.
+
+function DownloadJobCard({ job, onRemove }: { job: DownloadJob; onRemove: (id: number) => void }) {
+  const label = job.title || shortenUrl(job.url)
+
+  return (
+    <motion.div
+      layout
+      initial={{ opacity: 0, x: 24, scale: 0.96 }}
+      animate={{ opacity: 1, x: 0, scale: 1 }}
+      exit={{ opacity: 0, x: 24, scale: 0.96, transition: { duration: 0.18 } }}
+      transition={{ duration: 0.22, ease: [0.25, 1, 0.35, 1] }}
+      className="flex items-center gap-3 px-3 py-2.5 rounded-xl pointer-events-auto"
+      style={{
+        background: '#0d0d0d',
+        border: `1px solid ${job.status === 'error' ? 'rgba(248,113,113,0.3)' : job.status === 'success' ? 'rgba(255,107,0,0.3)' : '#1e1e1e'}`,
+        backdropFilter: 'blur(12px)',
+        boxShadow: '0 8px 32px rgba(0,0,0,0.4)',
+        width: 300,
+      }}
+    >
+      <div
+        className="relative rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
+        style={{ width: 40, height: 40, background: '#1a1a1a' }}
+      >
+        {job.thumb
+          ? <img src={job.thumb} alt="" className="w-full h-full object-cover" loading="lazy" decoding="async" />
+          : <Music2 size={14} style={{ color: '#333' }} />}
+      </div>
+
+      <div className="flex-1 min-w-0">
+        <p className="text-xs font-medium truncate" style={{ color: '#e0e0e0' }}>
+          {label}
+        </p>
+        <p className="text-[11px] truncate mt-0.5" style={{ color: job.status === 'error' ? '#f87171' : '#555' }}>
+          {job.status === 'loading' && 'Baixando...'}
+          {job.status === 'success' && (job.artist || 'Adicionada à biblioteca')}
+          {job.status === 'error' && 'Falha ao baixar'}
+        </p>
+      </div>
+
+      <div className="shrink-0">
+        {job.status === 'loading' && <Loader2 size={15} className="animate-spin" style={{ color: '#ff6b00' }} />}
+        {job.status === 'success' && <CheckCircle2 size={15} style={{ color: '#ff6b00' }} />}
+        {job.status === 'error' && <AlertCircle size={15} style={{ color: '#f87171' }} />}
+      </div>
+    </motion.div>
+  )
+}
+
 // ── Modal ─────────────────────────────────────────────────────────────────────
 
 export default function AddMusicModal() {
@@ -84,8 +166,10 @@ export default function AddMusicModal() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [searching, setSearching] = useState(false)
   const [urls, setUrls] = useState([''])
-  const [loading, setLoading] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [downloadJobs, setDownloadJobs] = useState<DownloadJob[]>([])
+
+  const jobIdCounter = useRef(0)
 
   // ── Toast helpers ─────────────────────────────────────────────────────────
 
@@ -97,6 +181,17 @@ export default function AddMusicModal() {
     setToasts(prev => [...prev, { id, type, message }])
     setTimeout(() => removeToast(id), 3500)
   }, [removeToast])
+
+  // ── Download job helpers ─────────────────────────────────────────────────
+
+  const removeJob = useCallback((id: number) =>
+    setDownloadJobs(prev => prev.filter(j => j.id !== id)), [])
+
+  // Some 3.5s depois de chegar num estado final (sucesso/erro) — enquanto
+  // 'loading' o card fica até a resposta do backend chegar.
+  const scheduleJobRemoval = useCallback((id: number) => {
+    setTimeout(() => removeJob(id), 3500)
+  }, [removeJob])
 
   // ── Search ────────────────────────────────────────────────────────────────
 
@@ -126,77 +221,117 @@ export default function AddMusicModal() {
   const clearSelected = useCallback(() => setSelected(new Set()), [])
 
   // ── Submit ────────────────────────────────────────────────────────────────
-  // O endpoint /api/track/download agora faz tudo:
-  //   baixa o áudio → salva no banco → busca letra → retorna as Track[] prontas
-  // Não precisamos mais chamar /api/track separado.
+  // Fecha o modal na hora, cria um card "loading" por item, dispara o
+  // download em background e depois resolve cada card pro estado final.
+  //
+  // LIMITAÇÃO CONHECIDA: o endpoint /api/track/download só devolve a
+  // contagem de falhas (failed: number), não QUAL url falhou. Num lote misto
+  // (ex: 3 links, 1 falha), atribuímos sucesso às N primeiras (N = tracks
+  // devolvidas) e erro às demais, na ordem de envio — pode não bater com o
+  // item real que falhou. Pra precisão total, o backend precisaria devolver
+  // status por item (ex: results: { url, status, track? }[]).
 
-  const handleSubmit = useCallback(async (urlsToDownload: string[]) => {
-    const valid = urlsToDownload.filter(u => u.trim())
+  const handleSubmit = useCallback(async (items: SubmitItem[]) => {
+    const valid = items.filter(i => i.url.trim())
     if (!valid.length) return
-    try {
-      setLoading(true)
 
+    // Cria os cards de loading imediatamente e fecha o modal
+    const jobs: DownloadJob[] = valid.map(item => ({
+      id: ++jobIdCounter.current,
+      url: item.url,
+      title: item.title ?? '',
+      artist: item.artist,
+      thumb: item.thumb,
+      status: 'loading',
+    }))
+    setDownloadJobs(prev => [...jobs, ...prev])
+    setIsAddMusicModalOpen(false)
+
+    // Limpa o formulário pra próxima vez que o modal abrir
+    setQuery('')
+    setSearchResults([])
+    setSelected(new Set())
+    setUrls([''])
+
+    try {
       const res = await fetch('/api/track/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ urls: valid }),
+        body: JSON.stringify({ urls: valid.map(i => i.url) }),
       })
       const data = await res.json()
 
-      // download-route retorna { total, success, failed, results: Track[] }
       const savedTracks: Track[] = data.results ?? []
-      const failedCount: number  = data.failed ?? 0
+      const failedCount: number = data.failed ?? 0
 
       if (savedTracks.length > 0) {
-        // Injeta no topo do cache — atualização imediata, sem refetch
         queryClient.setQueryData<Track[]>(TRACKS_QUERY_KEY, prev =>
           prev ? [...savedTracks, ...prev] : savedTracks,
         )
+      }
 
+      // Best-effort: primeiras N jobs = sucesso (com dados reais da track
+      // salva), o restante = erro. Ver limitação no comentário acima.
+      setDownloadJobs(prev => {
+        let successLeft = savedTracks.length
+        return prev.map(job => {
+          if (!jobs.find(j => j.id === job.id)) return job // não é dessa leva
+          if (successLeft > 0) {
+            const track = savedTracks[savedTracks.length - successLeft]
+            successLeft--
+            return { ...job, status: 'success' as const, title: track.title, artist: track.artist, thumb: track.thumb ?? undefined }
+          }
+          return { ...job, status: 'error' as const }
+        })
+      })
+      jobs.forEach(j => scheduleJobRemoval(j.id))
+
+      if (savedTracks.length > 0) {
         addToast(
           `${savedTracks.length} música${savedTracks.length > 1 ? 's adicionadas' : ' adicionada'} com sucesso!`,
           'success',
         )
       }
-
       if (failedCount > 0) {
         addToast(
           `${failedCount} música${failedCount > 1 ? 's falharam' : ' falhou'} ao baixar.`,
           'error',
         )
       }
-
-      if (failedCount === 0) {
-        setTimeout(() => setIsAddMusicModalOpen(false), 1200)
-      }
     } catch (err) {
       console.error(err)
+      setDownloadJobs(prev => prev.map(job =>
+        jobs.find(j => j.id === job.id) ? { ...job, status: 'error' as const } : job
+      ))
+      jobs.forEach(j => scheduleJobRemoval(j.id))
       addToast('Erro ao adicionar músicas. Tente novamente.', 'error')
-    } finally {
-      setLoading(false)
     }
-  }, [addToast, queryClient, setIsAddMusicModalOpen])
+  }, [addToast, queryClient, setIsAddMusicModalOpen, scheduleJobRemoval])
 
-  const handleSearchSubmit = useCallback(
-    () => handleSubmit([...selected]),
-    [handleSubmit, selected],
-  )
+  const handleSearchSubmit = useCallback(() => {
+    const items: SubmitItem[] = searchResults
+      .filter(r => selected.has(r.url))
+      .map(r => ({ url: r.url, title: r.title, artist: r.artist, thumb: r.thumb }))
+    handleSubmit(items)
+  }, [handleSubmit, searchResults, selected])
 
   // ── URL helpers ───────────────────────────────────────────────────────────
 
-  const addUrl    = useCallback(() => setUrls(prev => [...prev, '']), [])
+  const addUrl = useCallback(() => setUrls(prev => [...prev, '']), [])
   const removeUrl = useCallback((i: number) =>
     setUrls(prev => prev.filter((_, idx) => idx !== i)), [])
   const updateUrl = useCallback((i: number, v: string) =>
     setUrls(prev => { const next = [...prev]; next[i] = v; return next }), [])
-  const handleUrlSubmit = useCallback(() => handleSubmit(urls), [handleSubmit, urls])
+  const handleUrlSubmit = useCallback(() => {
+    handleSubmit(urls.map(url => ({ url })))
+  }, [handleSubmit, urls])
   const closeModal = useCallback(() => setIsAddMusicModalOpen(false), [setIsAddMusicModalOpen])
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
     <>
-      {/* ── Toasts ── */}
+      {/* ── Toasts (resumo, topo-centro) ── */}
       <div
         className="absolute top-4 left-1/2 -translate-x-1/2 z-60 flex flex-col gap-2 pointer-events-none"
         style={{ width: 340 }}
@@ -204,6 +339,19 @@ export default function AddMusicModal() {
         <AnimatePresence mode="popLayout">
           {toasts.map(t => (
             <ToastItem key={t.id} toast={t} onRemove={removeToast} />
+          ))}
+        </AnimatePresence>
+      </div>
+
+      {/* ── Cards de progresso de download (por faixa, topo-direita) ── */}
+      {/* Fica fora do bloco isAddMusicModalOpen de propósito — precisa
+          continuar visível mesmo com o modal fechado. */}
+      <div
+        className="absolute top-4 right-4 z-60 flex flex-col gap-2 pointer-events-none"
+      >
+        <AnimatePresence mode="popLayout">
+          {downloadJobs.map(job => (
+            <DownloadJobCard key={job.id} job={job} onRemove={removeJob} />
           ))}
         </AnimatePresence>
       </div>
@@ -412,15 +560,12 @@ export default function AddMusicModal() {
 
                           <motion.button
                             onClick={handleSearchSubmit}
-                            disabled={selected.size === 0 || loading}
+                            disabled={selected.size === 0}
                             whileTap={{ scale: 0.96 }}
                             className="h-8 px-5 rounded-lg text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-30 transition-opacity"
                             style={{ background: '#ff6b00' }}
                           >
-                            {loading
-                              ? <><Loader2 size={12} className="animate-spin" /> Baixando...</>
-                              : 'Adicionar'
-                            }
+                            <Download size={12} /> Adicionar
                           </motion.button>
                         </div>
                       </motion.div>
@@ -497,15 +642,12 @@ export default function AddMusicModal() {
                         >
                           <motion.button
                             onClick={handleUrlSubmit}
-                            disabled={loading}
+                            disabled={!urls.some(u => u.trim())}
                             whileTap={{ scale: 0.96 }}
                             className="h-8 px-5 rounded-lg text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-30 transition-opacity"
                             style={{ background: '#ff6b00' }}
                           >
-                            {loading
-                              ? <><Loader2 size={12} className="animate-spin" /> Baixando...</>
-                              : 'Adicionar músicas'
-                            }
+                            <Download size={12} /> Adicionar músicas
                           </motion.button>
                         </div>
                       </motion.div>

@@ -5,7 +5,7 @@ import { tracks } from "../db/schema";
 export type NewTrack = typeof tracks.$inferInsert;
 export type Track    = typeof tracks.$inferSelect;
 
-export class TrackRepository {
+class TrackRepository {
 
   // ── CREATE ────────────────────────────────────────────────────────────────
 

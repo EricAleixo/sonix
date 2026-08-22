@@ -1,5 +1,9 @@
+import { playlistService } from "@/src/services/PlaylistService";
 import PlaylistsClient from "./components/PlaylistClient";
 
-export default function page(){
-    return <PlaylistsClient initialPlaylists={[]}/>
+export default async function page(){
+
+    const initialPlaylists = await playlistService.findAll(); 
+
+    return <PlaylistsClient initialPlaylists={initialPlaylists}/>
 }
