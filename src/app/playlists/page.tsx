@@ -1,3 +1,5 @@
+export const dynamic = "force-dynamic";
+
 import { playlistService } from "@/src/services/PlaylistService";
 import PlaylistsClient from "./components/PlaylistClient";
 

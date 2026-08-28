@@ -1,3 +1,5 @@
+export const dynamic = "force-dynamic";
+
 import { trackService } from "@/src/services/TrackService";
 import MusicsClient from "./components/MusicsClient";
 
